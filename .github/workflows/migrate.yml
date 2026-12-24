@@ -1,0 +1,85 @@
+name: Database migrations
+
+on:
+  pull_request:
+    paths: ["db/**", ".github/workflows/migrate.yml"]
+  push:
+    branches: [main]
+    paths: ["db/**", ".github/workflows/migrate.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FLYWAY_IMAGE: flyway/flyway:13.15.0
+
+jobs:
+  # Applies every migration to a throwaway PostgreSQL. Needs no AWS access.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: inventory
+          POSTGRES_PASSWORD: throwaway
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d inventory"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Apply migrations to a throwaway database
+        env:
+          FLYWAY_DB_URL: jdbc:postgresql://localhost:5432/inventory
+          FLYWAY_DB_USER: postgres
+          FLYWAY_DB_TOKEN: throwaway
+        run: |
+          docker run --rm --network host \
+            -e FLYWAY_DB_URL -e FLYWAY_DB_USER -e FLYWAY_DB_TOKEN \
+            -v "$PWD/db:/flyway/project:ro" "$FLYWAY_IMAGE" \
+            -workingDirectory=/flyway/project -configFiles=/flyway/project/flyway.toml \
+            migrate info
+
+  # Applies pending migrations to Aurora. Runs only from main.
+  migrate:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: aurora-migrate
+      cancel-in-progress: false
+    env:
+      AWS_REGION: us-east-2
+      DB_HOST: ${{ secrets.DB_HOST }}
+      DB_NAME: inventory
+      FLYWAY_DB_USER: postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Apply migrations to Aurora
+        run: |
+          FLYWAY_DB_TOKEN="$(aws rds generate-db-auth-token --hostname "$DB_HOST" \
+            --port 5432 --username "$FLYWAY_DB_USER" --region "$AWS_REGION")"
+          echo "::add-mask::$FLYWAY_DB_TOKEN"
+          export FLYWAY_DB_TOKEN
+          export FLYWAY_DB_URL="jdbc:postgresql://${DB_HOST}:5432/${DB_NAME}?sslmode=require"
+          docker run --rm \
+            -e FLYWAY_DB_URL -e FLYWAY_DB_USER -e FLYWAY_DB_TOKEN \
+            -v "$PWD/db:/flyway/project:ro" "$FLYWAY_IMAGE" \
+            -workingDirectory=/flyway/project -configFiles=/flyway/project/flyway.toml \
+            migrate info

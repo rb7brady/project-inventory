@@ -1,0 +1,16 @@
+# Run by .github/workflows/migrate.yml, which supplies the FLYWAY_* values below.
+# No credentials belong in this file.
+
+[environments.aurora]
+url = "${env.FLYWAY_DB_URL}"
+user = "${env.FLYWAY_DB_USER}"
+password = "${env.FLYWAY_DB_TOKEN}"
+# Aurora pauses when idle; retry while it wakes up.
+connectRetries = 5
+
+[flyway]
+environment = "aurora"
+locations = ["filesystem:migrations"]
+validateMigrationNaming = true
+# Blocks "flyway clean", which drops everything in the schema.
+cleanDisabled = true
