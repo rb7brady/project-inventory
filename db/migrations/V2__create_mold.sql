@@ -6,5 +6,9 @@ create table mold
     name            varchar not null,
     manufacturer_id integer
         constraint mold_manufacturer_id_fk
-            references manufacturer
+            references manufacturer,
+    speed           numeric,
+    glide           numeric,
+    turn            numeric,
+    fade            numeric
 );
