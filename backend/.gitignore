@@ -1,0 +1,11 @@
+# Build output
+target/
+
+# The real database address and account. Copy config/aurora.example.properties to make it.
+config/*
+!config/aurora.example.properties
+
+# Editors
+.idea/
+*.iml
+.vscode/
