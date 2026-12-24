@@ -1,0 +1,53 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Lets GitHub Actions on the main branch run database migrations, without stored AWS keys.
+
+Parameters:
+  GitHubSubject:
+    Type: String
+    Description: OIDC subject allowed to assume the role (this repo uses GitHub's ID-based format).
+    Default: repo:rb7brady@43485257/project-inventory@1458999788:ref:refs/heads/main
+  DbClusterResourceId:
+    Type: String
+    Description: Resource ID of the Aurora cluster (starts with "cluster-").
+    AllowedPattern: "^cluster-[A-Z0-9]+$"
+  DbUser:
+    Type: String
+    Description: Database user that Flyway signs in as.
+    Default: postgres
+
+Resources:
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  MigrationsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Assumed by GitHub Actions to run Flyway migrations.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubOidcProvider
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GitHubSubject
+      Policies:
+        - PolicyName: connect-to-database
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: rds-db:connect
+                Resource: !Sub arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${DbClusterResourceId}/${DbUser}
+
+Outputs:
+  RoleArn:
+    Description: Save this as the AWS_ROLE_ARN secret in GitHub.
+    Value: !GetAtt MigrationsRole.Arn
