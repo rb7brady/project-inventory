@@ -1,0 +1,47 @@
+<section #screen tabindex="-1" aria-label="Disc list">
+  <!-- Always here, so that screen readers notice each change. -->
+  <div aria-live="polite">
+    @switch (view()) {
+      @case ('loading')
+      @case ('slow') {
+        <app-loading-view [slow]="view() === 'slow'" />
+      }
+      @case ('empty') {
+        <p data-testid="disc-list-empty">No discs yet.</p>
+      }
+      @case ('failed') {
+        <app-failed-view (tryAgain)="tryAgain()" />
+      }
+      @case ('showing') {
+        <p class="count" data-testid="disc-list-count">{{ count() }}</p>
+      }
+    }
+  </div>
+
+  @if (view() === 'showing') {
+    <!-- Safari forgets that a list without bullets is a list, unless told. -->
+    <ul role="list" data-testid="disc-list-rows">
+      @for (disc of discs(); track disc.id) {
+        <li #row tabindex="-1" data-testid="disc-list-row"><app-disc-row [disc]="disc" /></li>
+      }
+    </ul>
+
+    <div aria-live="polite">
+      @if (more() === 'failed') {
+        <p class="failed" data-testid="disc-list-more-failed">Couldn't load more.</p>
+      }
+    </div>
+    @if (hasMore()) {
+      <!-- Not really disabled while loading, because that would lose the keyboard's place. -->
+      <button
+        type="button"
+        class="button"
+        data-testid="disc-list-show-more-button"
+        [attr.aria-disabled]="more() === 'loading' ? 'true' : null"
+        (click)="showMore()"
+      >
+        {{ moreLabel() }}
+      </button>
+    }
+  }
+</section>

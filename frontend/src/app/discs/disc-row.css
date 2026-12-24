@@ -1,0 +1,51 @@
+:host {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 0;
+}
+
+.outline {
+  flex: none;
+  width: 64px;
+  height: 64px;
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 2;
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+p {
+  margin: 0;
+}
+
+/* The maker sits beside the mold when there is room, and under it when there is not. */
+.name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+}
+
+.mold {
+  font-weight: 600;
+}
+
+.secondary {
+  color: var(--secondary-text);
+  font-size: 0.875rem;
+}
+
+@media (min-width: 1024px) {
+  .text {
+    display: grid;
+    grid-template-columns: 2fr 1fr 1fr;
+    align-items: baseline;
+    gap: 16px;
+  }
+}

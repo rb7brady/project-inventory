@@ -1,0 +1,13 @@
+# Build output
+/dist
+/.angular
+/coverage
+
+# Downloads
+/node_modules
+/.npm
+
+# Editors and system files
+.idea/
+.vscode/
+.DS_Store

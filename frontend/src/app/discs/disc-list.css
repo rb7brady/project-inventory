@@ -1,0 +1,25 @@
+/* Focused only when what had the focus has gone, so it needs no outline of its own. */
+section:focus {
+  outline: none;
+}
+
+.count {
+  margin: 0 0 8px;
+  color: var(--secondary-text);
+  font-size: 0.875rem;
+}
+
+ul {
+  margin: 0 0 16px;
+  padding: 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+}
+
+li {
+  border-bottom: 1px solid var(--border);
+}
+
+.failed {
+  color: var(--error);
+}

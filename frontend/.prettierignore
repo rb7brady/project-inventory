@@ -1,0 +1,5 @@
+/dist
+/.angular
+/.npm
+/node_modules
+/package-lock.json
