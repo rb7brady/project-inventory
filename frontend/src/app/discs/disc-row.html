@@ -1,0 +1,15 @@
+<!-- Stands in for the photo. -->
+<svg class="outline" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+  <circle cx="32" cy="32" r="28" />
+  <circle cx="32" cy="32" r="20" />
+</svg>
+<div class="text">
+  <p class="name">
+    <span class="mold" data-testid="disc-row-mold">{{ mold() }}</span>
+    @if (manufacturer()) {
+      <span class="secondary" data-testid="disc-row-manufacturer">{{ manufacturer() }}</span>
+    }
+  </p>
+  <p data-testid="disc-row-details">{{ details() }}</p>
+  <p class="secondary" data-testid="disc-row-key">{{ discKey() }}</p>
+</div>
