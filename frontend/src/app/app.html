@@ -1,7 +1,34 @@
 <a class="skip-link" href="#content" data-testid="app-skip-link">Skip to content</a>
-<header class="frame">
-  <h1>Discs</h1>
+<header class="frame" [class.centered]="access().state !== 'signed-in'">
+  <h1 #mainHeading tabindex="-1" data-testid="app-heading">{{ heading() }}</h1>
+  @if (access().state === 'signed-in') {
+    <app-sign-out-button />
+  }
 </header>
 <main id="content" class="frame" tabindex="-1">
-  <app-disc-list />
+  @let now = access();
+  @switch (now.state) {
+    @case ('checking') {
+      <div aria-live="polite">
+        <app-loading-view [slow]="slow()" label="Starting the app." />
+      </div>
+    }
+    @case ('failed') {
+      <div role="alert">
+        <app-failed-view
+          message="The app isn't available right now. Try again in a moment."
+          (tryAgain)="checkAgain()"
+        />
+      </div>
+    }
+    @case ('signed-out') {
+      <app-sign-in-page [failed]="lastTryFailed()" [returnTo]="returnTo()" />
+    }
+    @case ('no-access') {
+      <app-no-access-page [email]="now.email" />
+    }
+    @case ('signed-in') {
+      <app-disc-list />
+    }
+  }
 </main>

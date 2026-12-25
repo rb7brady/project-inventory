@@ -4,9 +4,9 @@ import { Component, input } from '@angular/core';
 @Component({
   selector: 'app-loading-view',
   template: `
-    <p class="visually-hidden">Loading your discs.</p>
+    <p class="visually-hidden">{{ label() }}</p>
     @if (slow()) {
-      <p data-testid="loading-view-slow-message">Starting up, this can take a few seconds.</p>
+      <p data-testid="loading-view-slow-message">Waking the database. This can take a minute.</p>
     }
     <div aria-hidden="true" data-testid="loading-view-placeholders">
       @for (row of placeholders; track row) {
@@ -61,6 +61,8 @@ import { Component, input } from '@angular/core';
 export class LoadingView {
   /** Whether the owner has waited long enough to be told why. */
   readonly slow = input.required<boolean>();
+  /** Read out by screen readers, which cannot see the gray rows. */
+  readonly label = input('Loading your discs.');
 
   protected readonly placeholders = [1, 2, 3, 4, 5];
 }

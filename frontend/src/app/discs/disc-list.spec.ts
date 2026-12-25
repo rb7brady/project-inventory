@@ -72,7 +72,7 @@ describe('DiscList', () => {
     fixture.detectChanges();
 
     expect(part('loading-view-slow-message')?.textContent).toBe(
-      'Starting up, this can take a few seconds.',
+      'Waking the database. This can take a minute.',
     );
     answer(0, discs(1, 2), 2);
     expect(part('loading-view-placeholders')).toBeNull();

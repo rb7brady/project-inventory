@@ -30,6 +30,9 @@ body {
 }
 
 .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 44px;
   min-height: 44px;
   padding: 8px 24px;
@@ -38,7 +41,20 @@ body {
   background: var(--main-action);
   color: var(--background);
   font: inherit;
+  text-decoration: none;
   cursor: pointer;
+}
+
+/* For something less important than the page itself. */
+.button.secondary {
+  border: 1px solid var(--main-action);
+  background: var(--background);
+  color: var(--main-action);
+}
+
+.button.secondary[aria-disabled='true'] {
+  border-color: var(--secondary-text);
+  color: var(--secondary-text);
 }
 
 .button[aria-disabled='true'] {
