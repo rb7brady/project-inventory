@@ -1,0 +1,17 @@
+#!/usr/bin/env node
+// Stands in for the aws command in the tests of scripts/setup/preview.sh. It writes down what was
+// asked, and shows the changes in PRETEND_CHANGES.
+import { appendFileSync } from 'node:fs';
+
+const given = process.argv.slice(2);
+appendFileSync(process.env.PRETEND_LOG, given.join(' ') + '\n');
+const [, command] = given;
+if (command === 'describe-stacks') {
+  process.stdout.write('OwnerEmail\tDatabaseHost\n');
+} else if (command === 'wait' && process.env.PRETEND_CHANGES === undefined) {
+  process.exit(255);
+} else if (command === 'describe-change-set') {
+  process.stdout.write(
+    process.env.PRETEND_CHANGES ?? "The submitted information didn't contain changes.",
+  );
+}

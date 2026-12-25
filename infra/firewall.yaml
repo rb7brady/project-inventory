@@ -1,0 +1,49 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Disc inventory, part 2 of 4 (us-east-1, where CloudFront's firewall must be). Limits floods from one address.
+
+Resources:
+  Firewall:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Description: Blocks an address that sends too many requests to the disc inventory back end.
+      Scope: CLOUDFRONT
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        # Samples would hold visitors' addresses.
+        SampledRequestsEnabled: false
+        CloudWatchMetricsEnabled: true
+        MetricName: disc-inventory
+      Rules:
+        # 100 requests in 5 minutes. The free plan allows 5 rules like this one.
+        - Name: too-many-requests-from-one-address
+          Priority: 0
+          Action:
+            Block: {}
+          Statement:
+            RateBasedStatement:
+              AggregateKeyType: IP
+              Limit: 100
+              EvaluationWindowSec: 300
+              ScopeDownStatement:
+                ByteMatchStatement:
+                  FieldToMatch:
+                    UriPath: {}
+                  PositionalConstraint: STARTS_WITH
+                  SearchString: /api
+                  TextTransformations:
+                    - Priority: 0
+                      Type: URL_DECODE
+                    - Priority: 1
+                      Type: NORMALIZE_PATH
+                    - Priority: 2
+                      Type: LOWERCASE
+          VisibilityConfig:
+            SampledRequestsEnabled: false
+            CloudWatchMetricsEnabled: true
+            MetricName: too-many-requests-from-one-address
+
+Outputs:
+  FirewallArn:
+    Description: For app.yaml and plan.yaml.
+    Value: !GetAtt Firewall.Arn

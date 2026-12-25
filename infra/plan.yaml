@@ -1,0 +1,27 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Disc inventory, part 4 of 4 (us-east-1). Joins CloudFront's Free plan, which never charges for extra use.
+
+Parameters:
+  DistributionArn:
+    Type: String
+    Description: The DistributionArn that app.yaml gave.
+    AllowedPattern: "^arn:aws:cloudfront::[0-9]{12}:distribution/[A-Z0-9]+$"
+  FirewallArn:
+    Type: String
+    Description: The FirewallArn that firewall.yaml gave.
+    AllowedPattern: "^arn:aws:wafv2:us-east-1:[0-9]{12}:global/webacl/.+$"
+
+Resources:
+  FreePlan:
+    Type: AWS::PricingPlanManager::Subscription
+    Properties:
+      PlanFamily: CloudFront
+      PlanTier: FREE
+      ResourceArns:
+        - !Ref DistributionArn
+        - !Ref FirewallArn
+
+Outputs:
+  Status:
+    Description: ACTIVE once the plan applies.
+    Value: !GetAtt FreePlan.Status

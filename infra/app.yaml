@@ -1,0 +1,704 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Disc inventory, part 3 of 4 (us-east-2). The back end, CloudFront, the off switch, emails to the
+  owner, and what GitHub may do. After the first setup only releases change the back end's code and
+  what "live" points at: preview every change with scripts/setup/preview.sh first.
+
+Parameters:
+  PagesBucket:
+    Type: String
+    Description: The PagesBucket that storage.yaml gave.
+  PackagesBucket:
+    Type: String
+    Description: The PackagesBucket that storage.yaml gave.
+  FirstPackage:
+    Type: String
+    Description: The first packaged back end, uploaded to the packages bucket beforehand. Never change it afterwards.
+    Default: setup/first-package.zip
+  FirewallArn:
+    Type: String
+    Description: The FirewallArn that firewall.yaml gave.
+    AllowedPattern: "^arn:aws:wafv2:us-east-1:[0-9]{12}:global/webacl/.+$"
+  DatabaseHost:
+    Type: String
+    Description: The Aurora cluster's address.
+    NoEcho: true
+  DbClusterResourceId:
+    Type: String
+    Description: Resource ID of the Aurora cluster (starts with "cluster-").
+    AllowedPattern: "^cluster-[A-Z0-9]+$"
+  OwnerEmail:
+    Type: String
+    Description: Where to send warnings. AWS asks the owner to confirm it once.
+    NoEcho: true
+  GitHubRepository:
+    Type: String
+    Description: How GitHub names this repo in its sign-in tokens (it uses GitHub's ID-based format).
+    Default: repo:rb7brady@43485257/project-inventory@1458999788
+
+Resources:
+  # ---------------------------------------------------------------- The back end
+
+  BackEndRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: What the disc inventory back end may do.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: back-end
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SignInToTheDatabaseWithTheLimitedAccount
+                Effect: Allow
+                Action: rds-db:connect
+                Resource: !Sub arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${DbClusterResourceId}/inventory_app
+              - Sid: ReadThisAppsSettings
+                Effect: Allow
+                Action: ssm:GetParameters
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/disc-inventory/encryption-secret
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/disc-inventory/owner-email
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/disc-inventory/google-client-id
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/disc-inventory/google-client-secret
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/disc-inventory/public-address
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/disc-inventory/database-host
+              - Sid: WriteItsOwnLog
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/disc-inventory:*
+
+  BackEndLog:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/disc-inventory
+      RetentionInDays: 30
+
+  BackEnd:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: disc-inventory
+      Description: The disc inventory back end.
+      Role: !GetAtt BackEndRole.Arn
+      Runtime: java21
+      Architectures: [arm64]
+      Handler: run.sh
+      # Releases replace this. CloudFormation leaves it alone as long as these two lines stay the same.
+      Code:
+        S3Bucket: !Ref PackagesBucket
+        S3Key: !Ref FirstPackage
+      Layers:
+        # AWS's Lambda Web Adapter, which runs an ordinary web app in Lambda.
+        - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:753240598075:layer:LambdaAdapterLayerArm64:30
+      MemorySize: 1024
+      # The app itself stops after 27 seconds, and CloudFront waits 45.
+      Timeout: 35
+      SnapStart:
+        ApplyOn: PublishedVersions
+      LoggingConfig:
+        LogGroup: !Ref BackEndLog
+      Environment:
+        Variables:
+          SPRING_PROFILES_ACTIVE: live
+          AWS_LAMBDA_EXEC_WRAPPER: /opt/bootstrap
+          AWS_LWA_PORT: "8080"
+          AWS_LWA_READINESS_CHECK_PATH: /api/health
+          AWS_LWA_READINESS_CHECK_HEALTHY_STATUS: "200"
+          AWS_LWA_SNAPSTART_BEFORE_CHECKPOINT_PATH: /internal/before-copy
+          AWS_LWA_SNAPSTART_AFTER_RESTORE_PATH: /internal/after-copy
+          AWS_LWA_PASS_THROUGH_PATH: /internal/self-check
+
+  FirstVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref BackEnd
+      Description: Made by the setup. Releases make the later ones.
+
+  # Releases move this name to their own version.
+  Live:
+    Type: AWS::Lambda::Alias
+    Properties:
+      Name: live
+      Description: The version that everyone uses.
+      FunctionName: !Ref BackEnd
+      FunctionVersion: !GetAtt FirstVersion.Version
+
+  BackEndAddress:
+    Type: AWS::Lambda::Url
+    DependsOn: Live
+    Properties:
+      TargetFunctionArn: !Ref BackEnd
+      Qualifier: live
+      # Only signed requests. The two permissions below name the only one who may send them.
+      AuthType: AWS_IAM
+
+  CloudFrontMayUseTheAddress:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Live
+      Action: lambda:InvokeFunctionUrl
+      FunctionUrlAuthType: AWS_IAM
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  CloudFrontMayRunTheBackEnd:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Live
+      Action: lambda:InvokeFunction
+      InvokedViaFunctionUrl: true
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  # The other four settings are secret or private, so they are typed in and stored encrypted.
+  PublicAddressSetting:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /disc-inventory/public-address
+      Type: String
+      Description: Where the app is opened.
+      Value: !Sub https://${Distribution.DomainName}
+
+  DatabaseHostSetting:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /disc-inventory/database-host
+      Type: String
+      Description: Where the database is.
+      Value: !Ref DatabaseHost
+
+  # ---------------------------------------------------------------- CloudFront
+
+  BackEndSigning:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: disc-inventory-back-end
+        OriginAccessControlOriginType: lambda
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  PagesSigning:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: disc-inventory-pages
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  OnRequest:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: disc-inventory-on-request
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Turns away requests without a sign-in cookie, and opens the app at every page address.
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        // Saves the cost of running the back end. The back end itself decides who gets in.
+        var OPEN = ['/api/session', '/api/sign-in', '/api/sign-in/return', '/api/health'];
+
+        function handler(event) {
+          var request = event.request;
+          var uri = request.uri;
+          if (uri.startsWith('/api/')) {
+            var isOpen = request.method === 'GET' && OPEN.includes(uri);
+            return isOpen || request.cookies['__Host-session'] ? request : refusal();
+          }
+          // A page address, such as /sign-in, has no file ending. Each one opens the same page.
+          if (!uri.slice(uri.lastIndexOf('/')).includes('.')) {
+            request.uri = '/index.html';
+          }
+          return request;
+        }
+
+        // The same answer as the back end's own.
+        function refusal() {
+          return {
+            statusCode: 401,
+            statusDescription: 'Unauthorized',
+            headers: {
+              'content-type': { value: 'application/problem+json' },
+              'cache-control': { value: 'no-store' }
+            },
+            body: {
+              encoding: 'text',
+              data: '{"status":401,"code":"not_signed_in","title":"Sign in to continue."}'
+            }
+          };
+        }
+
+  OnPageAnswer:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: disc-inventory-on-page-answer
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Adds the browser protection headers to pages. The back end adds the same ones itself.
+        Runtime: cloudfront-js-2.0
+      # A test checks that this list is the same as infra/browser-headers.json.
+      FunctionCode: |
+        var HEADERS = {
+          'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+          'cross-origin-opener-policy': 'same-origin',
+          'cross-origin-resource-policy': 'same-origin',
+          'referrer-policy': 'same-origin',
+          'strict-transport-security': 'max-age=31536000',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY'
+        };
+
+        function handler(event) {
+          var response = event.response;
+          Object.keys(HEADERS).forEach(function (name) {
+            response.headers[name] = { value: HEADERS[name] };
+          });
+          return response;
+        }
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: Disc inventory
+        Enabled: true
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        WebACLId: !Ref FirewallArn
+        Origins:
+          - Id: pages
+            DomainName: !Sub ${PagesBucket}.s3.${AWS::Region}.${AWS::URLSuffix}
+            OriginAccessControlId: !Ref PagesSigning
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+          - Id: back-end
+            DomainName: !Select [2, !Split ["/", !GetAtt BackEndAddress.FunctionUrl]]
+            OriginAccessControlId: !Ref BackEndSigning
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+              OriginReadTimeout: 45
+        # The free plan allows only AWS's own policies.
+        DefaultCacheBehavior:
+          TargetOriginId: pages
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # CachingOptimized
+          Compress: true
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt OnRequest.FunctionMetadata.FunctionARN
+            - EventType: viewer-response
+              FunctionARN: !GetAtt OnPageAnswer.FunctionMetadata.FunctionARN
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: back-end
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # CachingDisabled
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # AllViewerExceptHostHeader
+            Compress: true
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt OnRequest.FunctionMetadata.FunctionARN
+
+  PagesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PagesBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: OnlyThisDistributionReads
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub arn:${AWS::Partition}:s3:::${PagesBucket}/*
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+          - Sid: OnlyOverHttps
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:s3:::${PagesBucket}
+              - !Sub arn:${AWS::Partition}:s3:::${PagesBucket}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # ---------------------------------------------------------------- Emails and alarms
+
+  Emails:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: Disc inventory
+
+  OwnersEmail:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Emails
+      Protocol: email
+      Endpoint: !Ref OwnerEmail
+
+  # The app answers these itself, so Lambda does not count them as errors.
+  UnexpectedErrors:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref BackEndLog
+      # The words that ErrorAnswers.java writes for each one.
+      FilterPattern: '"500 unexpected_error"'
+      MetricTransformations:
+        - MetricNamespace: DiscInventory
+          MetricName: UnexpectedErrors
+          MetricValue: "1"
+
+  UnexpectedErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The disc inventory failed unexpectedly 5 times in 15 minutes. Look in its log.
+      Namespace: DiscInventory
+      MetricName: UnexpectedErrors
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Emails]
+
+  CrashesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The disc inventory crashed or ran out of time 5 times in 15 minutes. Look in its log.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref BackEnd
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Emails]
+
+  # The next two switch the app off, through SwitchOffOnFlood below. With the app off there is
+  # nothing to count, so they go back to normal by themselves.
+  TooManyRunsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      # Both names are also in scripts/release/owner-actions.mjs.
+      AlarmName: disc-inventory-too-many-runs
+      AlarmDescription: Over 200 runs in 5 minutes. The app switches itself off.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref BackEnd
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 200
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  TooMuchRunTimeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: disc-inventory-too-much-run-time
+      AlarmDescription: Over 480 seconds of run time in an hour. The app switches itself off.
+      Namespace: AWS/Lambda
+      MetricName: Duration
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref BackEnd
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      # In milliseconds.
+      Threshold: 480000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  MonthlyCost:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: disc-inventory-whole-account
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: 7
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 4
+            ThresholdType: ABSOLUTE_VALUE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref OwnerEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 7
+            ThresholdType: ABSOLUTE_VALUE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref OwnerEmail
+
+  # ---------------------------------------------------------------- The off switch
+
+  OffSwitchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Lets the off switch stop the back end, and say how that went.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: off-switch
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SetTheBackEndsAllowedCopies
+                Effect: Allow
+                Action: lambda:PutFunctionConcurrency
+                Resource: !GetAtt BackEnd.Arn
+              - Sid: EmailTheOwner
+                Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref Emails
+
+  # Uses no Lambda of its own, so a flood that takes up every copy cannot hold it up.
+  OffSwitch:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt OffSwitchRole.Arn
+      Definition:
+        Comment: Switches the back end off by allowing it 0 copies, then emails the owner.
+        StartAt: SwitchOff
+        TimeoutSeconds: 300
+        States:
+          SwitchOff:
+            Type: Task
+            Resource: !Sub arn:${AWS::Partition}:states:::aws-sdk:lambda:putFunctionConcurrency
+            Parameters:
+              FunctionName: !Ref BackEnd
+              ReservedConcurrentExecutions: 0
+            ResultPath: null
+            Retry:
+              - ErrorEquals: [States.ALL]
+                IntervalSeconds: 2
+                MaxAttempts: 4
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: null
+                Next: SayItFailed
+            Next: SayItWorked
+          SayItWorked:
+            Type: Task
+            Resource: !Sub arn:${AWS::Partition}:states:::sns:publish
+            Parameters:
+              TopicArn: !Ref Emails
+              Subject: The disc inventory switched itself off
+              Message: >-
+                Too many requests were coming in, so the disc inventory switched itself off to keep
+                the cost down. No data is lost. To turn it back on, open the project on GitHub, then
+                Actions, Owner's actions, Run workflow, and choose "Turn the app back on".
+            End: true
+          SayItFailed:
+            Type: Task
+            Resource: !Sub arn:${AWS::Partition}:states:::sns:publish
+            Parameters:
+              TopicArn: !Ref Emails
+              Subject: The disc inventory could NOT switch itself off
+              Message: >-
+                Too many requests are coming in, and the disc inventory could not switch itself off.
+                It may cost money until it is stopped. In the AWS console, open Lambda, then
+                disc-inventory, Configuration, Concurrency, and set the reserved concurrency to 0.
+            Next: Failed
+          Failed:
+            Type: Fail
+            Error: SwitchOffFailed
+
+  FloodRuleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Lets EventBridge start the off switch.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: start-the-off-switch
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: states:StartExecution
+                Resource: !Ref OffSwitch
+
+  SwitchOffOnFlood:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Starts the off switch when either flood alarm is raised.
+      EventPattern:
+        source: [aws.cloudwatch]
+        detail-type: [CloudWatch Alarm State Change]
+        resources:
+          - !GetAtt TooManyRunsAlarm.Arn
+          - !GetAtt TooMuchRunTimeAlarm.Arn
+        detail:
+          state:
+            value: [ALARM]
+      Targets:
+        - Id: off-switch
+          Arn: !Ref OffSwitch
+          RoleArn: !GetAtt FloodRuleRole.Arn
+
+  # ---------------------------------------------------------------- What GitHub may do
+
+  # Both use GitHub's sign-in provider, which infra/github-migrations-role.yaml made.
+  # Released code can read the app's secrets, so the approval on GitHub is the real lock.
+  ReleaseRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: For approved releases from GitHub.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubRepository}:environment:production
+      Policies:
+        - PolicyName: release
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: UpdateAndPublishTheBackEnd
+                Effect: Allow
+                Action:
+                  - lambda:GetFunctionConcurrency
+                  - lambda:ListVersionsByFunction
+                  - lambda:PublishVersion
+                  - lambda:UpdateFunctionCode
+                Resource: !GetAtt BackEnd.Arn
+              - Sid: ReadVersionsAndMoveLive
+                Effect: Allow
+                Action:
+                  - lambda:GetAlias
+                  - lambda:GetFunctionConfiguration
+                  - lambda:UpdateAlias
+                Resource:
+                  - !GetAtt BackEnd.Arn
+                  - !Sub ${BackEnd.Arn}:*
+              # Only numbered versions: the function itself has no ":" after its name.
+              - Sid: RunAndRemoveNumberedVersions
+                Effect: Allow
+                Action:
+                  - lambda:DeleteFunction
+                  - lambda:InvokeFunction
+                Resource: !Sub ${BackEnd.Arn}:*
+              - Sid: ListBothBuckets
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${PagesBucket}
+                  - !Sub arn:${AWS::Partition}:s3:::${PackagesBucket}
+              - Sid: ReadAndWritePagesAndReleases
+                Effect: Allow
+                Action:
+                  - s3:DeleteObject
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${PagesBucket}/*
+                  - !Sub arn:${AWS::Partition}:s3:::${PackagesBucket}/releases/*
+
+  OwnerActionsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: For the owner's approved actions on GitHub.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubRepository}:environment:owner-actions
+      Policies:
+        - PolicyName: owner-actions
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReplaceTheEncryptionSecretOnly
+                Effect: Allow
+                Action: ssm:PutParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/disc-inventory/encryption-secret
+              - Sid: ClearTheBackEndsAllowedCopies
+                Effect: Allow
+                Action:
+                  - lambda:DeleteFunctionConcurrency
+                  - lambda:GetFunctionConcurrency
+                Resource: !GetAtt BackEnd.Arn
+              - Sid: ReadTheFloodAlarms
+                Effect: Allow
+                Action: cloudwatch:DescribeAlarms
+                Resource:
+                  - !GetAtt TooManyRunsAlarm.Arn
+                  - !GetAtt TooMuchRunTimeAlarm.Arn
+
+Outputs:
+  LiveAddress:
+    Description: Where the app is opened. For the LIVE_ADDRESS secret in GitHub, and for Google.
+    Value: !Sub https://${Distribution.DomainName}
+  DistributionArn:
+    Description: For plan.yaml.
+    Value: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+  ReleaseRoleArn:
+    Description: For the RELEASE_ROLE_ARN secret of GitHub's production environment.
+    Value: !GetAtt ReleaseRole.Arn
+  OwnerActionsRoleArn:
+    Description: For the OWNER_ACTIONS_ROLE_ARN secret of GitHub's owner-actions environment.
+    Value: !GetAtt OwnerActionsRole.Arn

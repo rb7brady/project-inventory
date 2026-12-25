@@ -1,0 +1,19 @@
+{
+  "name": "setup-tests",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "prettier --check . ../../scripts/release",
+    "format": "prettier --write . ../../scripts/release",
+    "test": "node --test '*.test.mjs' '../../scripts/release/tests/*.test.mjs'"
+  },
+  "prettier": {
+    "printWidth": 100,
+    "singleQuote": true
+  },
+  "devDependencies": {
+    "prettier": "3.10.3",
+    "yaml": "2.9.1"
+  }
+}
