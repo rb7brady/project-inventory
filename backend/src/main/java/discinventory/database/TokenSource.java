@@ -7,9 +7,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import software.amazon.awssdk.auth.credentials.AwsCredentials;
-import software.amazon.awssdk.auth.credentials.AwsCredentialsProviderChain;
-import software.amazon.awssdk.auth.credentials.EnvironmentVariableCredentialsProvider;
-import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.regions.Region;
@@ -31,19 +28,6 @@ final class TokenSource implements PasswordSource {
     this.region = Region.of(DatabaseSettings.required(settings.region(), "database.region"));
     this.signIn = signIn;
     this.cleaner = cleaner;
-  }
-
-  /**
-   * The AWS sign-in on this computer. It is read afresh each time, so signing in again works
-   * without a restart. The library's usual list also asks for a server's own identity, which takes
-   * seconds to fail on a computer that has none.
-   */
-  static AwsCredentials signInOnThisComputer() {
-    try (AwsCredentialsProviderChain chain =
-        AwsCredentialsProviderChain.of(
-            EnvironmentVariableCredentialsProvider.create(), ProfileCredentialsProvider.create())) {
-      return chain.resolveCredentials();
-    }
   }
 
   @Override

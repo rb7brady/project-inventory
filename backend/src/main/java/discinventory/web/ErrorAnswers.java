@@ -2,6 +2,7 @@ package discinventory.web;
 
 import discinventory.database.DatabaseFailures;
 import discinventory.database.LogCleaner;
+import discinventory.settings.SettingsUnavailableException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import org.slf4j.Logger;
@@ -10,6 +11,10 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.web.csrf.CsrfException;
+import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.web.ErrorResponse;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -53,7 +58,8 @@ class ErrorAnswers {
           request.getRequestURI(),
           problem.status(),
           problem.code(),
-          cleaner.summary(failure));
+          // The library's own message repeats the token that was sent.
+          failure instanceof CsrfException ? "missing or wrong token" : cleaner.summary(failure));
     }
     HttpHeaders headers = new HttpHeaders();
     headers.setContentType(MediaType.APPLICATION_PROBLEM_JSON);
@@ -76,6 +82,30 @@ class ErrorAnswers {
           "method_not_allowed",
           "The app can only show your discs for now, not change anything.");
     }
+    if (failure instanceof AuthenticationException) {
+      return problem(HttpStatus.UNAUTHORIZED, "not_signed_in", "Sign in to continue.");
+    }
+    if (failure instanceof CsrfException) {
+      return problem(
+          HttpStatus.FORBIDDEN,
+          "page_token_invalid",
+          "This page is out of date. Reload it, then try again.");
+    }
+    if (failure instanceof AccessDeniedException) {
+      return problem(HttpStatus.FORBIDDEN, "not_owner", "This Google account doesn't have access.");
+    }
+    if (failure instanceof OtherSiteException) {
+      return problem(HttpStatus.FORBIDDEN, "not_allowed", "That request isn't allowed.");
+    }
+    if (failure instanceof RequestRejectedException) {
+      return invalidRequest(List.of());
+    }
+    if (hasCause(failure, SettingsUnavailableException.class)) {
+      return problem(
+          HttpStatus.SERVICE_UNAVAILABLE,
+          "sign_in_unavailable",
+          "Signing in isn't possible right now. Try again in a moment.");
+    }
     if (DatabaseFailures.isUnavailable(failure)) {
       return problem(
           HttpStatus.SERVICE_UNAVAILABLE,
@@ -87,6 +117,15 @@ class ErrorAnswers {
     }
     return problem(
         HttpStatus.INTERNAL_SERVER_ERROR, "unexpected_error", "Something went wrong. Try again.");
+  }
+
+  private static boolean hasCause(Throwable failure, Class<? extends Throwable> kind) {
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      if (kind.isInstance(cause)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static Problem invalidRequest(List<Problem.FieldError> errors) {

@@ -5,6 +5,10 @@ import java.io.StringWriter;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -17,7 +21,8 @@ public final class LogCleaner {
 
   private record Replacement(Pattern find, String with) {}
 
-  private final List<Replacement> replacements = new ArrayList<>();
+  private final List<Replacement> replacements = new CopyOnWriteArrayList<>();
+  private final Set<String> hidden = ConcurrentHashMap.newKeySet();
 
   public LogCleaner(DatabaseSettings settings) {
     // A token starts with the address, so tokens go first.
@@ -29,8 +34,9 @@ public final class LogCleaner {
     replacements.add(new Replacement(Pattern.compile("\\b\\d{12}\\b"), "[AWS account]"));
   }
 
-  private void hide(String value, String with) {
-    if (value != null && !value.isBlank()) {
+  /** Keeps one more value out of the log from now on. */
+  public void hide(String value, String with) {
+    if (value != null && !value.isBlank() && hidden.add(value)) {
       // Whole words only: the account "postgres" must not change "org.postgresql".
       Pattern find =
           Pattern.compile(
@@ -42,7 +48,11 @@ public final class LogCleaner {
   public String clean(String text) {
     String cleaned = text;
     for (Replacement replacement : replacements) {
-      cleaned = replacement.find().matcher(cleaned).replaceAll(replacement.with());
+      cleaned =
+          replacement
+              .find()
+              .matcher(cleaned)
+              .replaceAll(Matcher.quoteReplacement(replacement.with()));
     }
     return cleaned;
   }

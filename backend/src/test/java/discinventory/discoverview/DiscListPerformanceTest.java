@@ -33,7 +33,7 @@ class DiscListPerformanceTest {
       SampleDiscs.many(SampleDiscs.mold("Mold " + mold, maker), DISCS / 10);
     }
 
-    Browser browser = new Browser(port);
+    Browser browser = Browser.signedIn(port);
     List<Duration> times = new ArrayList<>();
     for (int request = 0; request < REQUESTS; request++) {
       long started = System.nanoTime();

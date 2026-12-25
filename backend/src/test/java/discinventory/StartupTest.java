@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assumptions.assumeThat;
 
+import discinventory.testing.AppTest;
 import discinventory.testing.Browser;
 import discinventory.testing.StubServer;
 import java.net.ConnectException;
@@ -14,6 +15,7 @@ import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketException;
 import java.net.http.HttpResponse;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -38,7 +40,11 @@ class StartupTest {
       assertThat(page.body()).contains("Stand-in front end");
       assertThat(database.visits()).isZero();
 
-      HttpResponse<String> answer = new Browser(portOf(app)).get("/api/discs");
+      assertThat(new Browser(portOf(app)).get("/api/discs").statusCode()).isEqualTo(401);
+      Browser owner = Browser.signedIn(portOf(app));
+      assertThat(database.visits()).isZero();
+
+      HttpResponse<String> answer = owner.get("/api/discs");
 
       assertThat(database.visits()).isEqualTo(1);
       assertThat(answer.statusCode()).isEqualTo(503);
@@ -74,24 +80,28 @@ class StartupTest {
   @Test
   void theAppDoesNotStartWithoutAChosenWayToSignIn() {
     assertThatThrownBy(() -> start(1).close())
-        .hasStackTraceContaining("Choose exactly one profile, aurora or local.");
+        .hasStackTraceContaining("Choose exactly one profile: aurora, local or live.");
   }
 
   private static ConfigurableApplicationContext start(int databasePort, String... profiles) {
+    List<String> settings =
+        new ArrayList<>(
+            List.of(
+                "server.port=0",
+                // In case one is set on this computer.
+                "spring.profiles.active=" + String.join(",", profiles),
+                "spring.config.import=",
+                "web.frontend-folder=src/test/frontend",
+                "database.host=localhost",
+                "database.port=" + databasePort,
+                "database.name=example",
+                "database.user=" + ACCOUNT,
+                "database.password=" + PASSWORD,
+                "database.region=us-east-1"));
+    settings.addAll(AppTest.Settings.signInSettings());
     return new SpringApplicationBuilder(DiscInventoryApplication.class)
         .profiles(profiles)
-        .run(
-            "--server.port=0",
-            // In case one is set on this computer.
-            "--spring.profiles.active=" + String.join(",", profiles),
-            "--spring.config.import=",
-            "--web.frontend-folder=src/test/frontend",
-            "--database.host=localhost",
-            "--database.port=" + databasePort,
-            "--database.name=example",
-            "--database.user=" + ACCOUNT,
-            "--database.password=" + PASSWORD,
-            "--database.region=us-east-1");
+        .run(settings.stream().map(setting -> "--" + setting).toArray(String[]::new));
   }
 
   private static int portOf(ConfigurableApplicationContext app) {

@@ -20,6 +20,8 @@ public final class TestDatabase {
   private static final String NAME = "inventory";
   private static final String USER = "test_account";
   private static final String PASSWORD = "pw-" + UUID.randomUUID();
+  private static final String APP_USER = "inventory_app";
+  private static final String APP_PASSWORD = "pw-" + UUID.randomUUID();
   private static final PostgreSQLContainer CONTAINER = start();
 
   private TestDatabase() {}
@@ -34,6 +36,13 @@ public final class TestDatabase {
             .withUsername(USER)
             .withPassword(PASSWORD);
     postgres.start();
+    applyMigrations(network);
+    // Online this account signs in through AWS, so its migration gives it no password.
+    sqlOn(postgres).execute("alter role %s password '%s'".formatted(APP_USER, APP_PASSWORD));
+    return postgres;
+  }
+
+  private static void applyMigrations(Network network) {
     try (GenericContainer<?> flyway = new GenericContainer<>(FLYWAY_IMAGE)) {
       flyway
           .withNetwork(network)
@@ -48,7 +57,6 @@ public final class TestDatabase {
           .withStartupCheckStrategy(new OneShotStartupCheckStrategy())
           .start();
     }
-    return postgres;
   }
 
   public static String host() {
@@ -63,6 +71,7 @@ public final class TestDatabase {
     return NAME;
   }
 
+  /** The account that applied the migrations. The app itself never uses it. */
   public static String user() {
     return USER;
   }
@@ -71,22 +80,41 @@ public final class TestDatabase {
     return PASSWORD;
   }
 
+  /** The limited account the app signs in with. */
+  public static String appUser() {
+    return APP_USER;
+  }
+
+  public static String appPassword() {
+    return APP_PASSWORD;
+  }
+
   /** An ordinary connection, without any of the app's own limits. */
   public static Connection ordinaryConnection() throws SQLException {
-    return ordinaryDataSource().getConnection();
+    return dataSource(CONTAINER, USER, PASSWORD).getConnection();
   }
 
   public static JdbcTemplate sql() {
-    return new JdbcTemplate(ordinaryDataSource());
+    return sqlOn(CONTAINER);
   }
 
-  private static PGSimpleDataSource ordinaryDataSource() {
+  /** What the app's account can do, without the read-only setting the app adds for now. */
+  public static JdbcTemplate sqlAsApp() {
+    return new JdbcTemplate(dataSource(CONTAINER, APP_USER, APP_PASSWORD));
+  }
+
+  private static JdbcTemplate sqlOn(PostgreSQLContainer postgres) {
+    return new JdbcTemplate(dataSource(postgres, USER, PASSWORD));
+  }
+
+  private static PGSimpleDataSource dataSource(
+      PostgreSQLContainer postgres, String user, String password) {
     PGSimpleDataSource source = new PGSimpleDataSource();
-    source.setServerNames(new String[] {host()});
-    source.setPortNumbers(new int[] {port()});
+    source.setServerNames(new String[] {postgres.getHost()});
+    source.setPortNumbers(new int[] {postgres.getMappedPort(5432)});
     source.setDatabaseName(NAME);
-    source.setUser(USER);
-    source.setPassword(PASSWORD);
+    source.setUser(user);
+    source.setPassword(password);
     source.setApplicationName("test-helper");
     return source;
   }

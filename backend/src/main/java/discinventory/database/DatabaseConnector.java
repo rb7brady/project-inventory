@@ -1,5 +1,6 @@
 package discinventory.database;
 
+import discinventory.timing.RequestDeadline;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
@@ -22,6 +23,8 @@ public final class DatabaseConnector extends AbstractDataSource {
 
   static final int MOST_OPEN = 2;
   static final Duration TIME_TO_CONNECT = Duration.ofSeconds(22);
+  // Left over from the request's own limit for what is read once connected.
+  static final Duration TIME_TO_READ = Duration.ofMillis(3500);
   private static final List<Duration> PAUSES =
       List.of(Duration.ofMillis(500), Duration.ofSeconds(1), Duration.ofSeconds(2));
 
@@ -54,13 +57,17 @@ public final class DatabaseConnector extends AbstractDataSource {
   @Override
   public Connection getConnection() throws SQLException {
     long started = stopwatch.nanos();
+    Duration allowed = RequestDeadline.atMost(limit, TIME_TO_READ);
+    if (allowed.toMillis() <= 0) {
+      throw new DatabaseUnavailableException("The request has no time left for the database.");
+    }
     try {
-      if (!free.tryAcquire(limit.toMillis(), TimeUnit.MILLISECONDS)) {
+      if (!free.tryAcquire(allowed.toMillis(), TimeUnit.MILLISECONDS)) {
         throw new DatabaseUnavailableException(
             "All "
                 + MOST_OPEN
                 + " database connections stayed in use for "
-                + limit.toMillis()
+                + allowed.toMillis()
                 + " ms.");
       }
     } catch (InterruptedException e) {
@@ -68,7 +75,7 @@ public final class DatabaseConnector extends AbstractDataSource {
     }
     boolean opened = false;
     try {
-      Connection connection = closingForReal(open(started));
+      Connection connection = closingForReal(open(started, allowed));
       opened = true;
       return connection;
     } catch (InterruptedException e) {
@@ -85,11 +92,17 @@ public final class DatabaseConnector extends AbstractDataSource {
     throw new SQLFeatureNotSupportedException("The account comes from the settings.");
   }
 
-  private Connection open(long started) throws SQLException, InterruptedException {
+  /** Whether a connection is open, or being opened, now. */
+  public boolean isAnyOpen() {
+    return free.availablePermits() < MOST_OPEN;
+  }
+
+  private Connection open(long started, Duration allowed)
+      throws SQLException, InterruptedException {
     for (int tries = 1; ; tries++) {
       try {
-        String password = passwords.next(timeLeft(started));
-        Connection connection = opener.open(password, timeLeft(started));
+        String password = passwords.next(timeLeft(started, allowed));
+        Connection connection = opener.open(password, timeLeft(started, allowed));
         log.info(
             "Database connection opened in {} ms after {} {}",
             timeSince(started).toMillis(),
@@ -104,7 +117,7 @@ public final class DatabaseConnector extends AbstractDataSource {
           throw new DatabaseUnavailableException("The database refused the connection: " + reason);
         }
         Duration pause = PAUSES.get(Math.min(tries, PAUSES.size()) - 1);
-        if (timeLeft(started).compareTo(pause) <= 0) {
+        if (timeLeft(started, allowed).compareTo(pause) <= 0) {
           throw new DatabaseUnavailableException(
               "The database could not be reached in %d ms and %d tries: %s"
                   .formatted(timeSince(started).toMillis(), tries, reason));
@@ -119,11 +132,11 @@ public final class DatabaseConnector extends AbstractDataSource {
     return Duration.ofNanos(stopwatch.nanos() - started);
   }
 
-  private Duration timeLeft(long started) throws DatabaseUnavailableException {
-    Duration left = limit.minus(timeSince(started));
+  private Duration timeLeft(long started, Duration allowed) throws DatabaseUnavailableException {
+    Duration left = allowed.minus(timeSince(started));
     if (left.toMillis() <= 0) {
       throw new DatabaseUnavailableException(
-          "The database could not be reached in " + limit.toMillis() + " ms.");
+          "The database could not be reached in " + allowed.toMillis() + " ms.");
     }
     return left;
   }
