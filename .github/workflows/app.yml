@@ -39,6 +39,17 @@ jobs:
       - name: Check formatting, lint, test and build
         run: ./scripts/check.sh frontend
 
+  setup:
+    name: Setup and releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the AWS setup files and test the release scripts
+        run: ./scripts/check.sh setup
+
   end-to-end:
     name: End-to-end
     runs-on: ubuntu-latest

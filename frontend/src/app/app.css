@@ -4,17 +4,32 @@
   padding: 0 16px;
 }
 
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 16px;
+  padding-top: 16px;
+  padding-bottom: 8px;
+}
+
+.centered {
+  justify-content: center;
+}
+
 main {
   padding-bottom: 32px;
 }
 
-/* Focused only by the skip link, so it needs no outline of its own. */
-main:focus {
+/* Focused only by the skip link, or when the page changes, so they need no outline of their own. */
+main:focus,
+h1:focus {
   outline: none;
 }
 
 h1 {
-  margin: 16px 0 8px;
+  margin: 0;
   font-size: 1.375rem;
 }
 

@@ -1,10 +1,10 @@
-import { Component, output } from '@angular/core';
+import { Component, input, output } from '@angular/core';
 
-/** Says that the list could not be loaded, and offers another try. */
+/** Says that something could not be loaded, and offers another try. */
 @Component({
   selector: 'app-failed-view',
   template: `
-    <p class="message" data-testid="failed-view-message">Couldn't load your discs.</p>
+    <p class="message" data-testid="failed-view-message">{{ message() }}</p>
     <button
       type="button"
       class="button"
@@ -21,5 +21,6 @@ import { Component, output } from '@angular/core';
   `,
 })
 export class FailedView {
+  readonly message = input("Couldn't load your discs.");
   readonly tryAgain = output();
 }

@@ -28,8 +28,8 @@ class DiscListEndpointTest {
   private Browser browser;
 
   @BeforeEach
-  void openBrowser() {
-    browser = new Browser(port);
+  void openBrowser() throws Exception {
+    browser = Browser.signedIn(port);
   }
 
   @AfterEach

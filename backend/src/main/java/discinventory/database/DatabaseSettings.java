@@ -25,6 +25,11 @@ public record DatabaseSettings(
     return value;
   }
 
+  /** The same, for an address that is known only now. */
+  DatabaseSettings at(String knownHost) {
+    return new DatabaseSettings(knownHost, port, name, user, region, password);
+  }
+
   /** Leaves everything out, so that printing the settings never gives away the account. */
   @Override
   public String toString() {

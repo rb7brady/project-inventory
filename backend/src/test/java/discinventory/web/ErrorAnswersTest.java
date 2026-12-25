@@ -36,8 +36,8 @@ class ErrorAnswersTest {
   private Browser browser;
 
   @BeforeEach
-  void openBrowser() {
-    browser = new Browser(port);
+  void openBrowser() throws Exception {
+    browser = Browser.signedIn(port);
     WatchedReads.restart();
   }
 
@@ -65,7 +65,7 @@ class ErrorAnswersTest {
   void anUnexpectedFailureKeepsItsDetailsInTheLogWithoutTheAccount(CapturedOutput log)
       throws Exception {
     WatchedReads.beforeTheSecond(() -> {
-      throw new IllegalStateException("broken for " + TestDatabase.user() + " in the test");
+      throw new IllegalStateException("broken for " + TestDatabase.appUser() + " in the test");
     });
 
     HttpResponse<String> answer = browser.get("/api/discs");
@@ -84,7 +84,7 @@ class ErrorAnswersTest {
     logged(log, answer, "GET /api/discs failed: 500 unexpected_error");
     assertThat(log.toString())
         .contains("broken for [account] in the test", "at discinventory.discoverview")
-        .doesNotContain(TestDatabase.user(), TestDatabase.password());
+        .doesNotContain(TestDatabase.appUser(), TestDatabase.appPassword());
   }
 
   @Test
@@ -104,13 +104,57 @@ class ErrorAnswersTest {
   }
 
   @Test
+  void repeatedReadsThatTakeTooLongGiveTheirPlacesBack() throws Exception {
+    try (Connection other = TestDatabase.ordinaryConnection()) {
+      other.setAutoCommit(false);
+      other.createStatement().execute("lock table disc in access exclusive mode");
+      // One more than there are places, so a place that was kept would show.
+      for (int failure = 1; failure <= 3; failure++) {
+        assertThat(browser.get("/api/discs").statusCode()).isEqualTo(503);
+      }
+      other.rollback();
+    }
+
+    everyPlaceIsFree();
+  }
+
+  @Test
+  void repeatedLostConnectionsGiveTheirPlacesBack() throws Exception {
+    for (int failure = 1; failure <= 3; failure++) {
+      WatchedReads.restart();
+      WatchedReads.beforeTheSecond(ErrorAnswersTest::endTheAppsConnections);
+      assertThat(browser.get("/api/discs").statusCode()).isEqualTo(503);
+    }
+    WatchedReads.restart();
+
+    everyPlaceIsFree();
+  }
+
+  private void everyPlaceIsFree() throws Exception {
+    assertThat(browser.get("/api/discs").statusCode()).isEqualTo(200);
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(() ->
+            assertThat(
+                    TestDatabase.sql()
+                        .queryForObject(
+                            "select count(*) from pg_stat_activity"
+                                + " where application_name = 'disc-inventory'",
+                            Integer.class))
+                .isZero());
+  }
+
+  private static void endTheAppsConnections() {
+    TestDatabase.sql()
+        .queryForList(
+            "select pg_terminate_backend(pid) from pg_stat_activity"
+                + " where application_name = 'disc-inventory'");
+  }
+
+  @Test
   void aConnectionLostDuringAReadMeansTheDatabaseIsUnavailable(CapturedOutput log)
       throws Exception {
-    WatchedReads.beforeTheSecond(() ->
-        TestDatabase.sql()
-            .queryForList(
-                "select pg_terminate_backend(pid) from pg_stat_activity"
-                    + " where application_name = 'disc-inventory'"));
+    WatchedReads.beforeTheSecond(ErrorAnswersTest::endTheAppsConnections);
 
     HttpResponse<String> answer = browser.get("/api/discs");
 

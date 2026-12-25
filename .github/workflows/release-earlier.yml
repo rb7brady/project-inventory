@@ -1,0 +1,78 @@
+name: Release an earlier version
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Number of one of the last 5 releases, such as 12-abc1234 (the latest release's page lists them)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs before the approval, so that the owner sees the warning in time.
+  look:
+    name: Look for newer migrations
+    if: vars.LIVE_APP_READY == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, to compare with the chosen release.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: Warn about migrations added since that release
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: node scripts/release/migrations-since.mjs "$RELEASE"
+
+  release:
+    name: Release the earlier version
+    needs: look
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # This environment asks for the owner's approval, and accepts only main.
+    environment: production
+    # Releases and going back take turns.
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      LIVE_ADDRESS: ${{ secrets.LIVE_ADDRESS }}
+      PAGES_BUCKET: ${{ secrets.PAGES_BUCKET }}
+      PACKAGES_BUCKET: ${{ secrets.PACKAGES_BUCKET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.RELEASE_ROLE_ARN }}
+          aws-region: us-east-2
+          mask-aws-account-id: true
+      - name: Get the earlier version ready, and check it
+        timeout-minutes: 30
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: node scripts/release/release.mjs prepare-earlier "$RELEASE"
+      - name: Go live, and check the live app
+        timeout-minutes: 15
+        run: node scripts/release/release.mjs go-live
+      # Also runs when the release is cancelled or takes too long. Does nothing if nothing changed.
+      - name: Undo, if going live did not work
+        if: ${{ failure() || cancelled() }}
+        run: node scripts/release/release.mjs undo

@@ -82,16 +82,30 @@ FLYWAY_DB_TOKEN="$DATABASE_PASSWORD" docker run --rm --label "$label" --network 
   --env FLYWAY_DB_TOKEN --volume "$root/db:/flyway/project:ro" "$FLYWAY_IMAGE" \
   -workingDirectory=/flyway/project -configFiles=/flyway/project/flyway.toml migrate
 
-# Listens beyond its own container, which is safe only because nothing else is on this network.
+# Online the app's own account signs in through AWS, so its migration gives it no password.
+docker exec --interactive "$run-db" psql --quiet --username postgres --dbname inventory \
+  --set ON_ERROR_STOP=1 <<<"alter role inventory_app password '$DATABASE_PASSWORD'"
+
+# Made up afresh for each run, like the password.
+SIGN_IN_ENCRYPTION_SECRET="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n' | xxd -r -p | base64)"
+SIGN_IN_GOOGLE_CLIENT_SECRET="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+export SIGN_IN_ENCRYPTION_SECRET SIGN_IN_GOOGLE_CLIENT_SECRET
+google="http://localhost:9000" # The stand-in, from e2e/stand-in-google.ts
+
 docker run --detach --name "$run-app" --label "$label" --network "$run" \
-  --network-alias disc-app --env DATABASE_PASSWORD \
+  --env DATABASE_PASSWORD --env SIGN_IN_ENCRYPTION_SECRET --env SIGN_IN_GOOGLE_CLIENT_SECRET \
   --volume "$root/backend/target/disc-inventory.jar:/app/disc-inventory.jar:ro" \
   --volume "$root/frontend/dist/frontend/browser:/app/frontend:ro" \
   "$JAVA_IMAGE" java -jar /app/disc-inventory.jar \
-  --spring.profiles.active=local --server.address=0.0.0.0 \
-  --web.extra-allowed-hosts=disc-app:8080 --web.frontend-folder=/app/frontend \
-  --database.host=db --database.name=inventory --database.user=postgres >/dev/null
+  --spring.profiles.active=local --web.frontend-folder=/app/frontend \
+  --database.host=db --database.name=inventory --database.user=inventory_app \
+  --sign-in.owner-email=owner@example.com --sign-in.google-client-id=made-up-client-id \
+  --sign-in.public-address=http://localhost:8080 \
+  --stand-in.issuer="$google" --stand-in.authorization-uri="$google/authorize" \
+  --stand-in.token-uri="$google/token" --stand-in.jwk-set-uri="$google/keys" >/dev/null
 
-in_playwright --network "$run" --env APP_ADDRESS=http://disc-app:8080 \
+# The browsers and the stand-in for Google share the app's own network place, so all three find each
+# other at localhost, just as on the owner's computer.
+in_playwright --network "container:$run-app" --env APP_ADDRESS=http://localhost:8080 \
   --env DATABASE_HOST=db --env DATABASE_USER=postgres --env DATABASE_PASSWORD \
   "$PLAYWRIGHT_IMAGE" npx playwright test "$@"

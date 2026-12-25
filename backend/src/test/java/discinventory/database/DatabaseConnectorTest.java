@@ -7,6 +7,8 @@ import static org.awaitility.Awaitility.await;
 
 import discinventory.testing.StubServer;
 import discinventory.testing.TestDatabase;
+import discinventory.timing.RequestDeadline;
+import discinventory.timing.RequestDeadlineForTests;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -18,6 +20,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -97,15 +100,21 @@ class DatabaseConnectorTest {
     first.close();
     // Closing twice must not let in more than one.
     first.close();
-    third.get(5, TimeUnit.SECONDS).close();
+    Connection thirdOpen = third.get(5, TimeUnit.SECONDS);
+    CompletableFuture<Connection> fourth = connectLater(connector);
+    Thread.sleep(300);
+    assertThat(fourth).isNotDone();
+
     second.close();
+    fourth.get(5, TimeUnit.SECONDS).close();
+    thirdOpen.close();
   }
 
   @Test
   void waitingForATurnCountsTowardTheTimeLimit() throws Exception {
     DatabaseConnector connector =
         new DatabaseConnector(
-            limit -> TestDatabase.password(),
+            limit -> TestDatabase.appPassword(),
             PostgresOpener.unencrypted(realSettings()),
             new LogCleaner(realSettings()),
             Duration.ofMillis(400),
@@ -231,7 +240,7 @@ class DatabaseConnectorTest {
           .isInstanceOf(DatabaseUnavailableException.class)
           .hasMessageContaining("28P01")
           .hasMessageContaining("[account]")
-          .hasMessageNotContainingAny("marked-token", TestDatabase.user());
+          .hasMessageNotContainingAny("marked-token", TestDatabase.appUser());
     }
 
     assertThat(tokens).containsExactly("marked-token-1", "marked-token-2");
@@ -308,10 +317,80 @@ class DatabaseConnectorTest {
     one.setActiveProfiles("local");
 
     assertThatThrownBy(() -> new DatabaseConfiguration(both))
-        .hasMessageContaining("Choose exactly one profile, aurora or local.");
+        .hasMessageContaining("Choose exactly one profile: aurora, local or live.");
     assertThatThrownBy(() -> new DatabaseConfiguration(new MockEnvironment()))
-        .hasMessageContaining("Choose exactly one profile, aurora or local.");
+        .hasMessageContaining("Choose exactly one profile: aurora, local or live.");
     assertThat(new DatabaseConfiguration(one)).isNotNull();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"aurora", "live"})
+  void theRealDatabaseIsOnlyUsedWithTheAppsOwnAccount(String profile) {
+    MockEnvironment environment = new MockEnvironment();
+    environment.setActiveProfiles(profile);
+    DatabaseSettings settings =
+        new DatabaseSettings("db.example.com", 5432, "example", "postgres", "us-east-1", null);
+
+    assertThatThrownBy(() ->
+            new DatabaseConfiguration(environment)
+                .databaseConnector(settings, new LogCleaner(settings), () -> "db.example.com"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("Set database.user to inventory_app.");
+  }
+
+  @Test
+  void onlineTheAddressIsAskedForAtEachConnectionAndNotBefore() throws Exception {
+    AtomicInteger asked = new AtomicInteger();
+    try (StubServer impostor = StubServer.encrypted(StubServer.certificateFor("localhost"))) {
+      DatabaseSettings settings =
+          new DatabaseSettings(
+              null, impostor.port(), "example", "inventory_app", "us-east-1", null);
+      DatabaseConnector connector =
+          DatabaseConfiguration.liveConnector(
+              settings,
+              new LogCleaner(settings),
+              () -> AwsBasicCredentials.create("EXAMPLEKEYID", "example-secret"),
+              () -> {
+                asked.incrementAndGet();
+                return "localhost";
+              });
+      assertThat(asked).hasValue(0);
+
+      // The same full checks as on the owner's computer.
+      assertThatThrownBy(connector::getConnection).hasMessageContaining("certification path");
+
+      assertThat(asked.get()).isPositive();
+      assertThat(impostor.visits()).isEqualTo(1);
+      assertThat(connector.isAnyOpen()).isFalse();
+    }
+  }
+
+  @Test
+  void connectingLeavesTimeToReadWithinTheWholeRequest() throws Exception {
+    List<Duration> limits = new ArrayList<>();
+    DatabaseSettings settings = settingsFor("localhost", 1);
+    DatabaseConnector connector =
+        new DatabaseConnector(
+            limit -> {
+              limits.add(limit);
+              throw new DatabaseUnavailableException("made up");
+            },
+            PostgresOpener.unencrypted(settings),
+            new LogCleaner(settings));
+
+    RequestDeadlineForTests.startWith(Duration.ofSeconds(10));
+    try {
+      assertThatThrownBy(connector::getConnection).hasMessageContaining("made up");
+      RequestDeadlineForTests.startWith(Duration.ofSeconds(3));
+      assertThatThrownBy(connector::getConnection).hasMessageContaining("no time left");
+    } finally {
+      RequestDeadline.clear();
+    }
+
+    assertThat(limits)
+        .singleElement(InstanceOfAssertFactories.DURATION)
+        .isBetween(Duration.ofSeconds(6), Duration.ofMillis(6500));
+    assertThat(RequestDeadline.WHOLE_REQUEST).isEqualTo(Duration.ofSeconds(27));
   }
 
   private static DatabaseConnector realConnector() {
@@ -323,9 +402,9 @@ class DatabaseConnectorTest {
         TestDatabase.host(),
         TestDatabase.port(),
         TestDatabase.name(),
-        TestDatabase.user(),
+        TestDatabase.appUser(),
         null,
-        TestDatabase.password());
+        TestDatabase.appPassword());
   }
 
   private static DatabaseSettings settingsFor(String host, int port) {

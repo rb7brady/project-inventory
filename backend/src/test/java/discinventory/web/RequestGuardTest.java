@@ -19,8 +19,8 @@ class RequestGuardTest {
   private Browser browser;
 
   @BeforeEach
-  void openBrowser() {
-    browser = new Browser(port);
+  void openBrowser() throws Exception {
+    browser = Browser.signedIn(port);
     WatchedReads.restart();
   }
 
