@@ -1,0 +1,50 @@
+name: Owner's actions
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do to the live app
+        required: true
+        type: choice
+        options:
+          - End all sign-ins
+          - Turn the app back on
+
+permissions:
+  contents: read
+
+jobs:
+  act:
+    name: ${{ inputs.action }}
+    if: vars.LIVE_APP_READY == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # This environment asks for the owner's approval, and accepts only main.
+    environment: owner-actions
+    # Its own queue, so a release that waits for approval never holds these up.
+    concurrency:
+      group: owner-actions
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.OWNER_ACTIONS_ROLE_ARN }}
+          aws-region: us-east-2
+          mask-aws-account-id: true
+      - name: End all sign-ins
+        if: inputs.action == 'End all sign-ins'
+        run: node scripts/release/owner-actions.mjs end-all-sign-ins
+      - name: Turn the app back on
+        if: inputs.action == 'Turn the app back on'
+        run: node scripts/release/owner-actions.mjs turn-on

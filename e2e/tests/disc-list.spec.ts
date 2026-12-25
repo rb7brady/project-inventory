@@ -1,38 +1,17 @@
-import AxeBuilder from '@axe-core/playwright';
-import { expect, Page, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { addManyDiscs, addSampleDiscs, removeAllDiscs, setDatabaseReachable } from '../database.js';
+import {
+  expectControlsToBeLargeEnough,
+  expectNoAccessibilityProblems,
+  expectToFit,
+  signIn,
+  test,
+} from '../helpers.js';
 
-const SMALLEST_TARGET = 44;
-
-test.beforeEach(removeAllDiscs);
-
-async function expectNoAccessibilityProblems(page: Page): Promise<void> {
-  const scan = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-    .analyze();
-  expect(scan.passes.length).toBeGreaterThan(0);
-  expect(scan.violations).toEqual([]);
-}
-
-async function expectToFit(page: Page): Promise<void> {
-  const widths = await page.evaluate(() => ({
-    page: document.documentElement.scrollWidth,
-    screen: document.documentElement.clientWidth,
-    content: document.querySelector('main')?.getBoundingClientRect().width,
-  }));
-  expect(widths.page).toBeLessThanOrEqual(widths.screen);
-  expect(widths.content).toBeLessThanOrEqual(1200);
-}
-
-async function expectControlsToBeLargeEnough(page: Page, atLeast: number): Promise<void> {
-  const controls = await page.locator('a, button, input, select, [role="button"]').all();
-  expect(controls.length).toBeGreaterThanOrEqual(atLeast);
-  for (const control of controls) {
-    const box = await control.boundingBox();
-    expect(box?.width).toBeGreaterThanOrEqual(SMALLEST_TARGET);
-    expect(box?.height).toBeGreaterThanOrEqual(SMALLEST_TARGET);
-  }
-}
+test.beforeEach(async ({ page }) => {
+  await removeAllDiscs();
+  await signIn(page);
+});
 
 test('shows the discs in order, saying what is missing', async ({ page }) => {
   await addSampleDiscs();
@@ -59,6 +38,8 @@ test('adds more discs with the keyboard alone', async ({ page }) => {
   await page.keyboard.press('Tab');
   await expect(page.getByTestId('app-skip-link')).toBeFocused();
   await page.keyboard.press('Tab');
+  await expect(page.getByTestId('sign-out-button')).toBeFocused();
+  await page.keyboard.press('Tab');
   const showMore = page.getByTestId('disc-list-show-more-button');
   await expect(showMore).toBeFocused();
   const outline = await showMore.evaluate((button) => getComputedStyle(button).outlineWidth);
@@ -84,7 +65,7 @@ test('fits the screen, with controls large enough to tap', async ({ page }) => {
   await page.reload();
   await expect(page.getByTestId('disc-list-show-more-button')).toBeVisible();
   await expectToFit(page);
-  await expectControlsToBeLargeEnough(page, 2);
+  await expectControlsToBeLargeEnough(page, 3);
 });
 
 test('has no accessibility problems', async ({ page }) => {
@@ -123,7 +104,7 @@ test('says when loading failed, and works again once the database is back', asyn
     await expect(page.getByTestId('failed-view-message')).toHaveText("Couldn't load your discs.");
     expect(statuses).toEqual([503, 503]);
     await expectToFit(page);
-    await expectControlsToBeLargeEnough(page, 2);
+    await expectControlsToBeLargeEnough(page, 3);
     await expectNoAccessibilityProblems(page);
   } finally {
     await setDatabaseReachable(true);

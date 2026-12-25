@@ -6,7 +6,7 @@ const computer = { viewport: { width: 1440, height: 900 } };
 // Started by scripts/e2e.sh, which says where the app is.
 export default defineConfig({
   testDir: 'tests',
-  globalSetup: './wait-for-app.ts',
+  globalSetup: ['./stand-in-google.ts', './wait-for-app.ts'],
   // Every test changes the same database, so they take turns.
   workers: 1,
   fullyParallel: false,

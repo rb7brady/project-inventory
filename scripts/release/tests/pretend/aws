@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+// Stands in for the aws command in tests. It keeps a small pretend account in the file named by
+// PRETEND_AWS, writes down what was asked, and fails or stops where the test tells it to.
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+
+const file = process.env.PRETEND_AWS;
+const account = JSON.parse(fs.readFileSync(file, 'utf8'));
+const [service, command, ...rest] = process.argv.slice(2);
+
+const options = {};
+const others = [];
+for (let i = 0; i < rest.length; i++) {
+  if (rest[i].startsWith('--')) {
+    const values = [];
+    while (i + 1 < rest.length && !rest[i + 1].startsWith('--')) {
+      values.push(rest[++i]);
+      if (rest[i - 1] === '--payload') {
+        break;
+      }
+    }
+    options[rest[i - values.length].slice(2)] = values;
+  } else {
+    others.push(rest[i]);
+  }
+}
+const one = (name) => options[name]?.[0];
+
+// Opened by its name, as the real command does. On Linux that fails for input piped by a program.
+const inputFile = one('cli-input-json')?.replace('file://', '');
+const input = inputFile ? fs.readFileSync(inputFile, 'utf8') : '';
+const asked = `${service} ${command}`;
+if (inputFile) {
+  account.inputFile = { path: inputFile, mode: fs.statSync(inputFile).mode & 0o777 };
+}
+account.asked.push({ asked, target: one('key') ?? one('qualifier') ?? one('function-version') });
+
+function save() {
+  fs.writeFileSync(file, JSON.stringify(account, null, 2));
+}
+
+function fail(message) {
+  save();
+  process.stderr.write(`An error occurred: ${message}\n`);
+  process.exit(254);
+}
+
+const matches = (where) =>
+  where && where.asked === asked && (where.target === undefined || where.target === one('key'));
+
+if (matches(account.failAt) && account.failAt.times !== 0) {
+  account.failAt.times -= 1;
+  fail(`made up. ${input}`);
+}
+
+const { backEnd } = account;
+const version = (name) => {
+  const number = name === 'live' ? backEnd.live : name;
+  return backEnd.versions[number] ?? fail(`Function not found: ${name}`);
+};
+const bucket = () => account.buckets[one('bucket')] ?? fail('NoSuchBucket');
+
+const answers = {
+  'lambda get-function-concurrency': () =>
+    backEnd.allowedCopies === null
+      ? undefined
+      : { ReservedConcurrentExecutions: backEnd.allowedCopies },
+  'lambda delete-function-concurrency': () => {
+    backEnd.allowedCopies = null;
+  },
+  'lambda update-function-code': () => {
+    const code = account.buckets[one('s3-bucket')][one('s3-key')] ?? fail('NoSuchKey');
+    backEnd.kind = one('architectures');
+    backEnd.newest = crypto.createHash('sha256').update(code.body).digest('base64');
+    return { CodeSha256: backEnd.newest };
+  },
+  'lambda publish-version': () => {
+    if (one('code-sha256') !== backEnd.newest) {
+      fail('PreconditionFailed');
+    }
+    const number = String(Math.max(...Object.keys(backEnd.versions).map(Number)) + 1);
+    backEnd.versions[number] = { state: 'Pending', ...account.nextVersion };
+    return { Version: number };
+  },
+  'lambda get-function-configuration': () => {
+    if (!one('qualifier')) {
+      return {
+        LastUpdateStatus: account.newCode ?? 'Successful',
+        LastUpdateStatusReason: 'made up',
+      };
+    }
+    const found = version(one('qualifier'));
+    const answer = { State: found.state, StateReason: 'made up' };
+    // Ready at the next look.
+    found.state = found.state === 'Pending' ? 'Active' : found.state;
+    return answer;
+  },
+  'lambda invoke': () => {
+    const found = version(one('qualifier'));
+    if (found.state === 'Inactive') {
+      found.state = 'Pending';
+      fail('SnapStartNotReadyException');
+    }
+    const answer = found.selfChecks?.shift() ?? { status: 'ok' };
+    fs.writeFileSync(options.payload[1] ?? others[0], JSON.stringify(answer.crash ?? answer));
+    return answer.crash ? { StatusCode: 200, FunctionError: 'Unhandled' } : { StatusCode: 200 };
+  },
+  'lambda get-alias': () => ({ FunctionVersion: backEnd.live }),
+  'lambda update-alias': () => {
+    version(one('function-version'));
+    backEnd.live = one('function-version');
+  },
+  'lambda list-versions-by-function': () => ({
+    Versions: ['$LATEST', ...Object.keys(backEnd.versions)].map((Version) => ({ Version })),
+  }),
+  'lambda delete-function': () => {
+    if (!one('qualifier')) {
+      backEnd.removed = true;
+    } else if (one('qualifier') === backEnd.live) {
+      fail('ResourceConflictException');
+    } else {
+      delete backEnd.versions[one('qualifier')];
+    }
+  },
+  's3api put-object': () => {
+    bucket()[one('key')] = {
+      body: fs.readFileSync(one('body'), 'latin1'),
+      kind: one('content-type'),
+      keep: one('cache-control'),
+    };
+    return {};
+  },
+  's3api get-object': () => {
+    const found = bucket()[one('key')] ?? fail('NoSuchKey');
+    fs.writeFileSync(options.key[1], found.body, 'latin1');
+    return {};
+  },
+  's3api delete-object': () => {
+    delete bucket()[one('key')];
+  },
+  's3api list-objects-v2': () => {
+    const keys = Object.keys(bucket()).filter((key) => key.startsWith(one('prefix') ?? ''));
+    return keys.length === 0 ? undefined : { Contents: keys.map((Key) => ({ Key })) };
+  },
+  'cloudwatch describe-alarms': () => ({
+    MetricAlarms: account.alarms.filter((alarm) =>
+      options['alarm-names'].includes(alarm.AlarmName),
+    ),
+  }),
+  'ssm put-parameter': () => {
+    account.parameter = JSON.parse(input);
+    account.parameterOnCommandLine = process.argv.join(' ').includes(account.parameter.Value);
+    return { Version: 1 };
+  },
+};
+
+const answer = (answers[asked] ?? (() => fail(`The pretend aws does not know: ${asked}`)))();
+save();
+if (matches(account.stopAt)) {
+  // Never comes back, as when a run is cancelled in the middle.
+  setInterval(() => {}, 1000);
+} else if (answer !== undefined) {
+  process.stdout.write(JSON.stringify(answer));
+}

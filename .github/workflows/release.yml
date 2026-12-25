@@ -1,0 +1,136 @@
+name: Release
+
+# Starts by itself when every check has passed on main, then waits for the owner's approval.
+on:
+  workflow_run:
+    workflows: ["App checks"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Built once. What is built here is what goes live.
+  build:
+    name: Build the release
+    # Does nothing until the live app exists. Another person's copy of this repo can also have a
+    # branch called main, so only this repo's own merges count.
+    if: >-
+      vars.LIVE_APP_READY == 'true' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      id: ${{ steps.name.outputs.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Exactly the code that was checked, even if main has moved on.
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Number the release
+        id: name
+        env:
+          NUMBER: ${{ github.run_number }}
+        run: |
+          id="$NUMBER-$(git rev-parse HEAD | cut -c 1-7)"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "This is release \`$id\`. It waits for the owner's approval." >> "$GITHUB_STEP_SUMMARY"
+      - name: Build both parts
+        run: |
+          ./backend/mvnw -B -ntp -f backend/pom.xml package -DskipTests
+          ./scripts/frontend.sh npm ci --no-audit --no-fund
+          ./scripts/frontend.sh npm run build
+      - name: Put the release together
+        env:
+          ID: ${{ steps.name.outputs.id }}
+        run: ./scripts/release/package.sh "$ID" release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 90
+
+  replace-older:
+    name: Replace an older release that still waits
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # Only runs that wait for approval. One that is already being released is left alone.
+      - name: Cancel older releases that were not approved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.run_number }}
+        run: |
+          gh run list --workflow release.yml --status waiting --limit 50 --json databaseId,number \
+            --jq ".[] | select(.number < $NUMBER) | .databaseId" |
+          while read -r run; do
+            echo "Replacing run $run"
+            gh run cancel "$run"
+          done
+
+  release:
+    name: Release
+    needs: [build, replace-older]
+    # The release was built, so a problem with replacing an older one does not stop it.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # This environment asks for the owner's approval, and accepts only main.
+    environment: production
+    # Releases and going back take turns.
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      LIVE_ADDRESS: ${{ secrets.LIVE_ADDRESS }}
+      PAGES_BUCKET: ${{ secrets.PAGES_BUCKET }}
+      PACKAGES_BUCKET: ${{ secrets.PACKAGES_BUCKET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.RELEASE_ROLE_ARN }}
+          aws-region: us-east-2
+          mask-aws-account-id: true
+      - name: Put the new version beside the live one, and check it
+        timeout-minutes: 30
+        run: node scripts/release/release.mjs prepare release
+      - name: Go live, and check the live app
+        timeout-minutes: 15
+        run: node scripts/release/release.mjs go-live
+      # Also runs when the release is cancelled or takes too long. Does nothing if nothing changed.
+      - name: Undo, if going live did not work
+        if: ${{ failure() || cancelled() }}
+        run: node scripts/release/release.mjs undo
+      - name: Remove what the last 5 releases do not use
+        if: ${{ success() }}
+        continue-on-error: true
+        run: node scripts/release/release.mjs clean-up

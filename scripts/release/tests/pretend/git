@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// Stands in for the git command in tests. It answers with the text in PRETEND_GIT, or fails when
+// there is none, as git does for a commit it does not know.
+if (process.env.PRETEND_GIT === undefined) {
+  process.stderr.write('fatal: bad object\n');
+  process.exit(128);
+}
+if (!process.argv.includes('--diff-filter=A') || process.argv.at(-1) !== 'db/migrations') {
+  process.exit(1);
+}
+process.stdout.write(process.env.PRETEND_GIT);
